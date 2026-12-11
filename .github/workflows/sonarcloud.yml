@@ -1,0 +1,67 @@
+name: SonarQube Cloud
+
+on:
+  push:
+    branches: [ master ]
+  pull_request:
+    types: [ opened, synchronize, reopened ]
+  workflow_dispatch:
+
+jobs:
+  sonarqube:
+    name: Build, unit tests, coverage and analysis
+    runs-on: ubuntu-latest
+    env:
+      BUILD_WRAPPER_OUT_DIR: build_wrapper_output_directory
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          # Full history gives SonarQube Cloud better blame and new-code detection
+          fetch-depth: 0
+
+      - name: Set up Python (for gcovr)
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Install gcovr
+        run: pip install gcovr
+
+      - name: Install Build Wrapper
+        uses: SonarSource/sonarqube-scan-action/install-build-wrapper@v8.5.1
+
+      - name: Configure with coverage instrumentation
+        run: >
+          cmake -S . -B build
+          -DCMAKE_BUILD_TYPE=Debug
+          -DENABLE_CJSON_UTILS=ON
+          -DENABLE_CJSON_TEST=ON
+          -DENABLE_SANITIZERS=OFF
+          -DENABLE_VALGRIND=OFF
+          -DCMAKE_C_FLAGS="--coverage -O0"
+          -DCMAKE_EXE_LINKER_FLAGS="--coverage"
+          -DCMAKE_SHARED_LINKER_FLAGS="--coverage"
+
+      - name: Build under Build Wrapper
+        # Build Wrapper records every compiler call into compile_commands.json
+        run: build-wrapper-linux-x86-64 --out-dir ${{ env.BUILD_WRAPPER_OUT_DIR }} cmake --build build -j2
+
+      - name: Run unit tests
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Generate coverage report (SonarQube format)
+        run: >
+          gcovr --root .
+          --filter 'cJSON\.c'
+          --filter 'cJSON_Utils\.c'
+          --sonarqube coverage.xml
+
+      - name: SonarQube Cloud scan
+        uses: SonarSource/sonarqube-scan-action@v8.5.1
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        with:
+          args: >
+            --define sonar.cfamily.compile-commands=${{ env.BUILD_WRAPPER_OUT_DIR }}/compile_commands.json
